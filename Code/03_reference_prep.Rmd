@@ -1,0 +1,182 @@
+---
+title: "03. scRNA-seq reference (GSE136831) for CIBERSORTx"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = "..")
+```
+
+Builds the single-cell reference for CIBERSORTx from GSE136831 (control and COPD cells only).
+
+This file is not knitted in one pass. After the cell-selection chunk, one Terminal step extracts the selected cells from the raw count matrix (`GSE136831_RawCounts_Sparse.mtx.gz`, downloaded from GEO into `Input_data/GSE136831/`), because the full matrix is too large to load into R on an 8 GB machine.
+
+The reference used for CIBERSORTx is `Input_data/cibersortx/reference_GSE136831_n100.txt` (up to 100 cells per cell type and disease group; 3,539 cells x 12,828 genes), created in the last chunk. The intermediate reference with up to 150 cells (`reference_GSE136831.txt`) exceeded the web input limit (50 million data points) and was not used.
+
+```{r read-metadata}
+# Cell metadata, gene IDs and cell barcodes (same order as the columns of the count matrix)
+ref_dir <- "Input_data/GSE136831"
+
+meta  <- read.delim(gzfile(file.path(ref_dir, "GSE136831_AllCells.Samples.CellType.MetadataTable.txt.gz")),
+                    check.names = FALSE)
+genes <- read.delim(gzfile(file.path(ref_dir, "GSE136831_AllCells.GeneIDs.txt.gz")),
+                    check.names = FALSE)
+bc    <- readLines(gzfile(file.path(ref_dir, "GSE136831_AllCells.cellBarcodes.txt.gz")))
+
+dim(meta); names(meta)
+head(meta, 3)
+dim(genes); head(genes, 3)
+length(bc); head(bc, 3)
+```
+
+```{r check-metadata}
+# Metadata rows must be in the same order as the barcodes (matrix columns)
+all(meta$CellBarcode_Identity == bc)
+
+names(genes); head(genes, 3)
+
+# Cells and donors by disease group
+table(meta$Disease_Identity)
+tapply(meta$Subject_Identity, meta$Disease_Identity, function(x) length(unique(x)))
+
+table(meta$CellType_Category, meta$Disease_Identity)
+
+# Control and COPD cells by published cell identity
+sub <- meta[meta$Disease_Identity %in% c("Control", "COPD"), ]
+tab <- as.data.frame.matrix(table(sub$Manuscript_Identity, sub$Disease_Identity))
+tab$total <- rowSums(tab)
+tab[order(-tab$total), ]
+```
+
+```{r select-cells}
+# Merge published cell identities into 18 cell types (cell identities not listed are excluded)
+ct_map <- c(
+  ATI = "AT1", ATII = "AT2",
+  Ciliated = "Airway_epithelial", Club = "Airway_epithelial",
+  Goblet = "Airway_epithelial", Basal = "Airway_epithelial",
+  VE_Capillary_A = "Capillary_EC", VE_Capillary_B = "Capillary_EC",
+  VE_Arterial = "Large_vessel_EC", VE_Venous = "Large_vessel_EC",
+  VE_Peribronchial = "Large_vessel_EC",
+  Lymphatic = "Lymphatic_EC",
+  Fibroblast = "Fibroblast", Myofibroblast = "Fibroblast",
+  SMC = "SMC_Pericyte", Pericyte = "SMC_Pericyte",
+  Mesothelial = "Mesothelial",
+  Macrophage_Alveolar = "Alveolar_macrophage", Macrophage = "Macrophage",
+  cMonocyte = "Monocyte", ncMonocyte = "Monocyte",
+  cDC1 = "DC", cDC2 = "DC", DC_Mature = "DC", pDC = "DC", DC_Langerhans = "DC",
+  Mast = "Mast",
+  T = "T", T_Cytotoxic = "T", T_Regulatory = "T",
+  NK = "NK_ILC", ILC_A = "NK_ILC", ILC_B = "NK_ILC",
+  B = "B", B_Plasma = "Plasma"
+)
+
+meta$col_index <- seq_len(nrow(meta))   # column index of each cell in the count matrix
+
+ref_meta <- meta[meta$Disease_Identity %in% c("Control", "COPD") &
+                 meta$Manuscript_Identity %in% names(ct_map), ]
+ref_meta$cell_type <- unname(ct_map[ref_meta$Manuscript_Identity])
+
+# Random sample of up to 150 cells per cell type x disease group
+set.seed(2026)
+groups <- split(seq_len(nrow(ref_meta)), paste(ref_meta$cell_type, ref_meta$Disease_Identity))
+pick <- unlist(lapply(groups, function(i) if (length(i) > 150) sample(i, 150) else i))
+ref_sel <- ref_meta[sort(pick), ]
+
+table(ref_sel$cell_type, ref_sel$Disease_Identity)
+nrow(ref_sel)
+length(unique(ref_sel$Subject_Identity))
+
+# Selected cell indices for the Terminal step below
+write.table(ref_sel$col_index, file.path(ref_dir, "keep_cells.txt"),
+            row.names = FALSE, col.names = FALSE)
+saveRDS(ref_sel, file.path(ref_dir, "ref_selected_meta.rds"))
+```
+
+Terminal step (run in the project root before the next chunk): keep only the selected cells from the raw count matrix.
+
+```{bash terminal-step, eval=FALSE}
+cd Input_data/GSE136831
+# Skip MatrixMarket comment lines and the dimension line; keep entries whose cell (column 2) is in keep_cells.txt
+gzcat GSE136831_RawCounts_Sparse.mtx.gz | \
+  awk 'NR==FNR {keep[$1]; next} /^%/ {next} !hdr {hdr = 1; next} ($2 in keep)' keep_cells.txt - \
+  > ref_subset_triplets.txt
+```
+
+```{r build-reference-150}
+# Objects are re-read so that this chunk can start in a new R session after the Terminal step
+library(data.table)
+library(Matrix)
+
+ref_dir  <- "Input_data/GSE136831"
+data_dir <- "Input_data"
+
+ref_sel   <- readRDS(file.path(ref_dir, "ref_selected_meta.rds"))
+genes     <- read.delim(file.path(ref_dir, "GSE136831_AllCells.GeneIDs.txt.gz"), check.names = FALSE)
+expr_gene <- readRDS(file.path("derived", "02_expr_gene.rds"))$expr_gene
+
+# Gene index, cell index and count for the selected cells
+trip <- fread(file.path(ref_dir, "ref_subset_triplets.txt"),
+              col.names = c("gene", "cell", "count"))
+nrow(trip)
+length(unique(trip$cell))
+setequal(unique(trip$cell), ref_sel$col_index)
+
+# Sparse count matrix: genes x selected cells
+X <- sparseMatrix(i = trip$gene,
+                  j = match(trip$cell, ref_sel$col_index),
+                  x = trip$count,
+                  dims = c(nrow(genes), nrow(ref_sel)))
+rownames(X) <- genes$HGNC_EnsemblAlt_GeneID
+rm(trip); gc()
+
+summary(colSums(X))        # total counts per cell
+summary(colSums(X > 0))    # detected genes per cell
+
+# CPM normalization using all genes
+cpm <- X %*% Diagonal(x = 1e6 / colSums(X))
+rownames(cpm) <- rownames(X)
+
+# Keep genes present in the bulk expression data
+common <- intersect(rownames(expr_gene), rownames(cpm))
+length(common)
+sum(duplicated(rownames(cpm)[rownames(cpm) %in% common]))
+cpm_c <- cpm[match(common, rownames(cpm)), ]
+
+# Intermediate reference (up to 150 cells; not used for CIBERSORTx because it exceeded the web input limit)
+ref_file <- file.path(data_dir, "cibersortx", "reference_GSE136831.txt")
+writeLines(paste(c("GeneSymbol", ref_sel$cell_type), collapse = "\t"), ref_file)
+fwrite(data.table(common, as.matrix(round(cpm_c, 2))),
+       ref_file, sep = "\t", append = TRUE, col.names = FALSE)
+
+file.size(ref_file) / 1e6   # file size, MB
+```
+
+```{r build-reference-100}
+# Final reference: random subsample of up to 100 cells per cell type x disease group from the 150-cell selection
+set.seed(2026)
+grp <- split(seq_len(nrow(ref_sel)), paste(ref_sel$cell_type, ref_sel$Disease_Identity))
+keep_j <- sort(unlist(lapply(grp, function(i) if (length(i) > 100) sample(i, 100) else i)))
+ref_sel2 <- ref_sel[keep_j, ]
+cpm2 <- cpm_c[, keep_j]
+
+# Remove genes not expressed in any selected cell
+expressed <- Matrix::rowSums(cpm2 > 0) > 0
+cpm2    <- cpm2[expressed, ]
+common2 <- common[expressed]
+
+table(ref_sel2$cell_type, ref_sel2$Disease_Identity)
+dim(cpm2)
+prod(dim(cpm2)) / 1e6     # data points (millions); must be below 50 for the web portal
+
+# Reference file uploaded to CIBERSORTx
+ref_file2 <- file.path(data_dir, "cibersortx", "reference_GSE136831_n100.txt")
+writeLines(paste(c("GeneSymbol", ref_sel2$cell_type), collapse = "\t"), ref_file2)
+fwrite(data.table(common2, as.matrix(round(cpm2, 2))),
+       ref_file2, sep = "\t", append = TRUE, col.names = FALSE)
+file.size(ref_file2) / 1e6
+saveRDS(ref_sel2, file.path(ref_dir, "ref_selected_meta_n100.rds"))
+```
+
+```{r session-info}
+sessionInfo()
+```

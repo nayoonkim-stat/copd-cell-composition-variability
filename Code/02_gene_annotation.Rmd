@@ -1,0 +1,115 @@
+---
+title: "02. Probe-to-gene annotation and CIBERSORTx mixture files"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = "..")
+```
+
+```{r}
+library(dplyr)
+
+data_dir <- "Input_data"
+prep <- readRDS(file.path("derived", "01_prepared.rds"))
+list2env(prep, envir = environment())
+
+dim(GPL14550); dim(GPL6480)
+nrow(sampleA); nrow(sampleB)
+```
+
+```{r}
+soft_path <- file.path(data_dir, "GSE47460_family.soft.gz")
+soft <- readLines(gzfile(soft_path), n = 90000, warn = FALSE)
+
+read_gpl <- function(lines, gpl) {
+  i <- which(lines == paste0("^PLATFORM = ", gpl))
+  s <- which(lines == "!platform_table_begin"); s <- s[s > i][1]
+  e <- which(lines == "!platform_table_end");   e <- e[e > s][1]
+  read.delim(text = lines[(s + 1):(e - 1)], quote = "", colClasses = "character")
+}
+
+ann14550 <- read_gpl(soft, "GPL14550")
+ann6480  <- read_gpl(soft, "GPL6480")
+dim(ann14550); dim(ann6480)
+```
+
+```{r}
+probes <- rownames(GPL14550)
+identical(probes, rownames(GPL6480))        
+
+m14550 <- match(probes, ann14550$ID)
+m6480  <- match(probes, ann6480$ID)
+sum(is.na(m14550)); sum(is.na(m6480))       
+
+sym14550 <- ann14550$GENE_SYMBOL[m14550]
+sym6480  <- ann6480$GENE_SYMBOL[m6480]
+sym14550[sym14550 == ""] <- NA
+sym6480[sym6480 == ""]   <- NA
+
+identical(is.na(sym14550), is.na(sym6480))    
+all(sym14550 == sym6480, na.rm = TRUE)     
+
+sum(is.na(sym14550))                         
+length(unique(na.omit(sym14550)))             
+sum(duplicated(na.omit(sym14550)))           
+```
+
+```{r}
+expr_all <- as.matrix(cbind(GPL14550, GPL6480))[, sampleA$gsm]
+keep <- !is.na(sym14550)
+expr_all <- expr_all[keep, ]
+sym <- sym14550[keep]
+
+ord  <- order(rowMeans(expr_all), decreasing = TRUE)
+pick <- sort(ord[!duplicated(sym[ord])])
+expr_gene <- expr_all[pick, ]
+rownames(expr_gene) <- sym[pick]
+
+dim(expr_gene)
+anyDuplicated(rownames(expr_gene))
+all(colnames(expr_gene) == sampleA$gsm)
+```
+
+```{r}
+markers <- c(
+  AT2 = "SFTPC", AT1 = "AGER", AT1_2 = "HOPX",
+  Endothelial = "PECAM1", Endothelial_2 = "VWF", Endothelial_3 = "CLDN5",
+  Fibroblast = "COL1A1", Fibroblast_2 = "COL1A2", Fibroblast_3 = "DCN",
+  Immune = "PTPRC", Macrophage = "CD68", Macrophage_2 = "MARCO",
+  T_cell = "CD3E", B_cell = "MS4A1", B_cell_2 = "CD79A",
+  Neutrophil = "FCGR3B", Neutrophil_2 = "CSF3R",
+  Mast = "TPSAB1", Mast_2 = "CPA3",
+  Club = "SCGB1A1", Ciliated = "FOXJ1", Basal = "KRT5", Smooth_muscle = "ACTA2"
+)
+data.frame(cell = names(markers), gene = markers,
+           present = markers %in% rownames(expr_gene))
+```
+
+```{r}
+saveRDS(list(expr_gene = expr_gene, sampleA = sampleA, sampleB = sampleB),
+        file.path("derived", "02_expr_gene.rds"))
+```
+
+```{r}
+mix_dir <- file.path(data_dir, "cibersortx")
+dir.create(mix_dir, showWarnings = FALSE)
+
+write_mixture <- function(mat, path) {
+  out <- data.frame(GeneSymbol = rownames(mat), 2^mat, check.names = FALSE)
+  write.table(out, path, sep = "\t", quote = FALSE, row.names = FALSE)
+}
+
+for (p in c("GPL14550", "GPL6480")) {
+  ids <- sampleA$gsm[sampleA$platform == p]
+  write_mixture(expr_gene[, ids], file.path(mix_dir, paste0("mixture_", p, ".txt")))
+}
+
+sapply(c("GPL14550", "GPL6480"), function(p)
+  dim(read.delim(file.path(mix_dir, paste0("mixture_", p, ".txt")), check.names = FALSE)))
+range(2^expr_gene)
+```
+
+```{r session-info}
+sessionInfo()
+```

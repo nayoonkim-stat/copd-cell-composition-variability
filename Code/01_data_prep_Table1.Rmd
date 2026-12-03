@@ -1,0 +1,190 @@
+---
+title: "GSE47460: Analysis sample and Table 1"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = "..")
+```
+
+```{r packages, message=FALSE}
+library(dplyr)
+library(gtsummary)
+library(flextable)
+
+data_dir  <- "Input_data"
+path14550 <- file.path(data_dir, "GSE47460-GPL14550_series_matrix.txt")
+path6480  <- file.path(data_dir, "GSE47460-GPL6480_series_matrix.txt")
+```
+
+```{r}
+read_expr <- function(path) {
+  lines <- readLines(path, warn = FALSE)
+  start <- which(lines == "!series_matrix_table_begin")
+  end   <- which(lines == "!series_matrix_table_end")
+  read.delim(path, skip = start, nrows = end - start - 2,
+             row.names = 1, check.names = FALSE)
+}
+GPL14550 <- read_expr(path14550)
+GPL6480  <- read_expr(path6480)
+dim(GPL14550); dim(GPL6480)
+```
+
+```{r}
+read_clin <- function(path, platform) {
+  lines <- readLines(path, warn = FALSE)
+  hdr <- lines[1:(which(lines == "!series_matrix_table_begin") - 1)]
+  get_rows <- function(prefix) {
+    l <- hdr[startsWith(hdr, paste0(prefix, "\t"))]
+    lapply(l, function(x) gsub('^"|"$', "", strsplit(x, "\t")[[1]][-1]))
+  }
+  out <- data.frame(gsm   = get_rows("!Sample_geo_accession")[[1]],
+                    title = get_rows("!Sample_title")[[1]],
+                    platform = platform, stringsAsFactors = FALSE)
+  for (vals in get_rows("!Sample_characteristics_ch1")) {
+    has <- grepl(": ", vals, fixed = TRUE)
+    key <- sub(": .*$", "", vals[has])
+    val <- sub("^[^:]*: ", "", vals[has])
+    for (k in unique(key)) {
+      if (!k %in% names(out)) out[[k]] <- NA_character_
+      out[[k]][which(has)[key == k]] <- val[key == k]
+    }
+  }
+  out
+}
+
+clin14550 <- read_clin(path14550, "GPL14550")
+clin6480  <- read_clin(path6480,  "GPL6480")
+allcols <- union(names(clin14550), names(clin6480))
+for (k in setdiff(allcols, names(clin14550))) clin14550[[k]] <- NA
+for (k in setdiff(allcols, names(clin6480)))  clin6480[[k]]  <- NA
+clin <- rbind(clin14550[allcols], clin6480[allcols])
+
+all(clin14550$gsm == colnames(GPL14550))
+all(clin6480$gsm  == colnames(GPL6480))
+anyDuplicated(clin$gsm)
+table(clin$platform, clin$`disease state`)
+```
+
+```{r}
+to_num <- function(x) suppressWarnings(as.numeric(x))
+
+an <- data.frame(
+  gsm       = clin$gsm,
+  platform  = clin$platform,
+  tissue_id = sub("^(LT[0-9]+).*", "\\1", clin$title),
+  disease   = factor(clin$`disease state`,
+                     levels = c("Control", "Chronic Obstructive Lung Disease",
+                                "Interstitial lung disease"),
+                     labels = c("Control", "COPD", "ILD")),
+  sex       = factor(clin$Sex, levels = c("1-Male", "2-Female"),
+                     labels = c("Male", "Female")),
+  age       = to_num(clin$age),
+  smoke3    = factor(clin$`smoker?`,
+                     levels = c("2-Ever (>100)", "1-Current", "3-Never"),
+                     labels = c("Ever (>100)", "Current", "Never")),
+  gold_cat  = factor(clin$`gold stage`,
+                     levels = c("0-At Risk", "1-Mild COPD", "2-Moderate COPD",
+                                "3-Severe COPD", "4-Very Severe COPD"),
+                     labels = c("GOLD 0", "GOLD 1", "GOLD 2", "GOLD 3", "GOLD 4")),
+  fev1_pre  = to_num(clin$`%predicted fev1 (pre-bd)`),
+  fvc_pre   = to_num(clin$`%predicted fvc (pre-bd)`),
+  fev1_post = to_num(clin$`%predicted fev1 (post-bd)`),
+  dlco      = to_num(clin$`%predicted dlco`),
+  emph_raw  = clin$`%emphysema (f-950)`,
+  emph      = to_num(clin$`%emphysema (f-950)`),   # "71.6 (PTX)" → NA
+  stringsAsFactors = FALSE
+)
+
+an[!is.na(an$emph_raw) & is.na(an$emph), c("gsm", "platform", "emph_raw")]
+
+an[an$gsm %in% c("GSM1150502", "GSM1149953"),
+   c("gsm", "platform", "tissue_id", "age", "sex", "fev1_pre", "fvc_pre", "dlco", "emph_raw")]
+```
+
+```{r}
+dup_drop <- "GSM1149953"
+
+an$gold_ok <- an$gold_cat %in% c("GOLD 1", "GOLD 2", "GOLD 3", "GOLD 4")
+
+sampleA <- an %>%
+  filter(disease == "Control" | (disease == "COPD" & gold_ok),
+         !gsm %in% dup_drop) %>%
+  mutate(disease = droplevels(disease))
+
+sampleB <- sampleA %>%
+  filter(disease == "COPD", !is.na(dlco), !is.na(fev1_pre), !is.na(emph),
+         !is.na(age), !is.na(sex), !is.na(smoke3))
+
+c(total        = nrow(an),
+  ILD          = sum(an$disease == "ILD"),
+  COPD_GOLD0   = sum(an$disease == "COPD" & an$gold_cat %in% "GOLD 0"),
+  COPD_GOLD_NA = sum(an$disease == "COPD" & is.na(an$gold_cat)),
+  duplicate    = length(dup_drop),
+  sampleA      = nrow(sampleA),
+  sampleB      = nrow(sampleB))
+
+table(sampleA$disease, sampleA$platform)
+table(sampleB$platform)
+```
+
+```{r}
+sampleA %>%
+  group_by(disease) %>%
+  summarise(n = n(),
+            across(c(age, sex, smoke3, fev1_pre, fvc_pre, fev1_post, dlco, emph),
+                   ~ sum(is.na(.x))))
+```
+
+```{r}
+t1dat <- bind_rows(
+  sampleA %>% mutate(group = as.character(disease)),
+  sampleB %>% mutate(group = "COPD analysis subset")
+) %>%
+  mutate(group = factor(group, levels = c("Control", "COPD", "COPD analysis subset")),
+         gold_copd = factor(ifelse(group == "Control", NA, as.character(gold_cat)),
+                            levels = c("GOLD 1", "GOLD 2", "GOLD 3", "GOLD 4")))
+
+tbl1 <- t1dat %>%
+  select(group, platform, age, sex, smoke3, gold_copd,
+         fev1_pre, fvc_pre, fev1_post, dlco, emph) %>%
+  tbl_summary(
+    by = group,
+    type = list(c(sex, platform) ~ "dichotomous",
+                c(age, fev1_pre, fvc_pre, fev1_post, dlco, emph) ~ "continuous"),
+    value = list(sex ~ "Female", platform ~ "GPL6480"),
+    statistic = list(c(age, fev1_pre, fvc_pre, fev1_post, dlco) ~ "{mean} ({sd})",
+                     emph ~ "{median} ({p25}, {p75})",
+                     all_categorical() ~ "{n} ({p}%)"),
+    digits = list(all_continuous() ~ 1, all_categorical() ~ c(0, 1)),
+    label = list(platform  ~ "GPL6480 platform",
+                 age       ~ "Age, years",
+                 sex       ~ "Female sex",
+                 smoke3    ~ "Smoking status",
+                 gold_copd ~ "GOLD stage",
+                 fev1_pre  ~ "FEV1, % predicted (pre-BD)",
+                 fvc_pre   ~ "FVC, % predicted (pre-BD)",
+                 fev1_post ~ "FEV1, % predicted (post-BD)",
+                 dlco      ~ "DLCO, % predicted",
+                 emph      ~ "Emphysema, % (LAA < -950 HU)"),
+    missing = "no"
+  ) %>%
+  modify_header(label ~ "**Characteristic**") %>%
+  remove_footnote_header() %>%
+  modify_table_body(~ .x %>%
+    dplyr::mutate(stat_1 = ifelse(variable == "gold_copd", "—", stat_1)))
+
+dir.create("derived", showWarnings = FALSE)
+tbl1
+tbl1 %>% as_flex_table() %>% save_as_docx(path = file.path("derived", "Table1.docx"))
+```
+
+```{r}
+saveRDS(list(GPL14550 = GPL14550, GPL6480 = GPL6480,
+             an = an, sampleA = sampleA, sampleB = sampleB),
+        file.path("derived", "01_prepared.rds"))
+```
+
+```{r session-info}
+sessionInfo()
+```

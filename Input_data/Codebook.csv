@@ -1,0 +1,35 @@
+﻿variable,type_of_variable,definition,class,values_units
+gsm,all,GEO sample accession,character,GSM ID
+platform,all,Microarray platform,factor,GPL14550 / GPL6480
+tissue_id,all,LTRC tissue label from sample title,character,LT number
+disease,all,GEO 'disease state',factor,Control / COPD (ILD excluded)
+sex,all,GEO 'Sex',factor,Male / Female
+age,all,GEO 'age',numeric,years
+smoke3,all,GEO 'smoker?' as recorded,factor,Ever (>100) [reference] / Current / Never
+gold_cat,all,GEO 'gold stage',factor,GOLD 0-4; COPD analyses use GOLD 1-4
+fev1_pre,all,"% predicted FEV1, pre-bronchodilator",numeric,% predicted
+fvc_pre,all,"% predicted FVC, pre-bronchodilator",numeric,% predicted
+fev1_post,all,"% predicted FEV1, post-bronchodilator",numeric,% predicted
+dlco,all,% predicted DLCO,numeric,% predicted
+emph_raw,all,GEO '%emphysema (f-950)' text as recorded,character,includes '71.6 (PTX)'
+emph,all,emph_raw converted to number; '71.6 (PTX)' set to missing,numeric,% LAA < -950 HU
+sampleA,sample,"Controls + COPD GOLD 1-4, excluding ILD and GSM1149953 (suspected duplicate)",subset,"n = 314 (108 controls, 206 COPD)"
+dc,sample,"sampleA with complete age, sex, smoke3, platform",subset,"n = 300 (97 controls, 203 COPD)"
+sampleB / datB,sample,"COPD in sampleA with complete dlco, fev1_pre, emph, age, sex, smoke3",subset,"n = 175 (GPL14550 122, GPL6480 53)"
+<cell type> (e.g. AT1),derived,CIBERSORTx relative fraction (Jobs 2-3); 18 cell types sum to 1 per sample,numeric,0-1
+"P-value, Correlation, RMSE",derived,"CIBERSORTx deconvolution permutation P value, observed-vs-reconstructed correlation (fit), RMSE",numeric,
+clr_<cell type>,derived,Centered log-ratio: log(fraction + 0.001) minus the sample mean of the 18 log values,numeric,CLR units
+z_emph,derived,z-score of log(emph + 1) within sampleB,numeric,SD units
+z_dlco,derived,z-score of dlco within sampleB,numeric,SD units
+z_fev1,derived,z-score of fev1_pre within sampleB,numeric,SD units
+expressed genes,derived,Genes with median log2 expression >= 4 across dc,gene set,"12,650 genes"
+R0,derived,Residuals of expression ~ disease + age + sex + smoke3 + platform,matrix,log2 scale
+R1,derived,Residuals of the R0 model + clr fractions of 17 cell types (T omitted),matrix,log2 scale
+log2VR,derived,log2(variance of residuals in COPD / variance in controls),numeric,per gene
+DV class,derived,"Brown-Forsythe-type test, BH FDR < 0.05 before (R0) and after (R1) adjustment: persistent (both), attenuated / explained by composition (before only), emerged (after only)",factor,
+attenuation,derived,1 - (VR1 - 1)/(VR0 - 1) for genes with FDR < 0.05 and higher variance in COPD before adjustment,numeric,proportion
+s_glob,derived,"Global deviation score: mean over 12,650 genes of |R1 - control median| / control SD",numeric,per sample
+"s_pers, s_emerg, s_expl",derived,"Same deviation score restricted to persistent, emerged or attenuated genes with higher variance in COPD",numeric,per sample
+zs / z_s_*,derived,z-score of a deviation score within the analysis subset,numeric,SD units
+HiRes expression,derived,"CIBERSORTx High-Resolution cell-type-specific expression (Jobs 4-5), log2-transformed; values 1 or NA treated as missing",matrix,log2 scale
+cell-type deviation score,derived,"Deviation score computed from HiRes expression residuals adjusted for age, sex, smoke3 and that cell type's clr fraction",numeric,per sample

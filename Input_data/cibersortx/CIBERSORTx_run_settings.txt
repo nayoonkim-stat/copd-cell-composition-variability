@@ -1,0 +1,39 @@
+CIBERSORTx web runs (https://cibersortx.stanford.edu)
+Run dates (as shown in the CIBERSORTx Job list):
+  Job1 2026-11-10 08:36  Job2 2026-11-10 21:59  Job3 2026-11-10 22:57
+  Job4 2026-11-11 00:14  Job5 2026-11-11 01:08
+Names on the portal: reference = scRef_GSE136831_n100, signature matrix = sig_GSE136831_n100
+
+Job1  Create Signature Matrix (scRNA-seq)  [run 2026-11-10 08:36]
+  Input reference : reference_GSE136831_n100.txt
+                    (GSE136831 control + COPD cells; up to 100 cells per cell type x disease group, seed 2026;
+                     3,539 cells x 12,828 genes; CPM-normalized; 18 cell types)
+  Options         : single_cell TRUE, replicates 5, sampling 0.5, fraction 0.75, k.max 999, q.value 0.01,
+                    G.min 300, G.max 500, filter FALSE, QN FALSE
+  Output          : CIBERSORTx_Job1_reference_GSE136831_n100_inferred_phenoclasses.
+                    CIBERSORTx_Job1_reference_GSE136831_n100_inferred_refsample.bm.K999.txt
+                    (signature matrix; 4,522 genes, 18 cell types, kappa 17.05;
+                     downloaded with the TXT button of Job1; named sig_GSE136831_n100 on the portal)
+
+Job2  Impute Cell Fractions - GPL14550  [run 2026-11-10 21:59]
+  Mixture         : mixture_GPL14550.txt (231 samples; linear scale, 2^log2 value)
+  Signature       : Job1 signature matrix
+  Options         : S-mode batch correction (refsample = reference_GSE136831_n100.txt), QN TRUE,
+                    relative mode, permutations 100
+  Output          : CIBERSORTx_Job2_Results.csv  (= fractions_GPL14550.csv)
+
+Job3  Impute Cell Fractions - GPL6480  [run 2026-11-10 22:57]
+  Mixture         : mixture_GPL6480.txt (83 samples)
+  Options         : same as Job2
+  Output          : CIBERSORTx_Job3_Results.csv  (= fractions_GPL6480.csv)
+
+Job4  Impute Cell Expression, High-Resolution - GPL14550  [run 2026-11-11 00:14]
+  Mixture         : mixture_GPL14550.txt
+  Signature       : Job1 signature matrix; gene subset genesubset_1000.txt
+  Options         : S-mode batch correction, QN TRUE, window size 72
+  Output          : CIBERSORTx_Job4 output zip (unzipped to hires_GPL14550/)
+
+Job5  Impute Cell Expression, High-Resolution - GPL6480  [run 2026-11-11 01:08]
+  Mixture         : mixture_GPL6480.txt
+  Options         : same as Job4, window size 42
+  Output          : CIBERSORTx_Job5_output.zip (unzipped to hires_GPL6480/)
