@@ -30,8 +30,8 @@ Large files are not stored in this repository.
 |---|---|
 | GSE47460 series matrix files (GPL14550, GPL6480) and `GSE47460_family.soft.gz` | https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE47460 |
 | GSE136831 metadata, gene ID, barcode and raw count files | https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE136831 |
-| CIBERSORTx single-cell reference (`reference_GSE136831_n100.txt`) | created by `03_reference_prep.Rmd` |
-| CIBERSORTx High-Resolution results (Job4, Job5 zip files) | not included because of file size |
+| CIBERSORTx single-cell reference (`reference_GSE136831_n100.txt`) | created by `03_reference_prep.Rmd`; also archived at Zenodo: https://doi.org/10.5281/zenodo.24913958 |
+| CIBERSORTx High-Resolution results (Job4, Job5 zip files) | archived at Zenodo: https://doi.org/10.5281/zenodo.24913958 |
 
 Place downloaded files in `Input_data/` (GSE136831 files in `Input_data/GSE136831/`, CIBERSORTx files in `Input_data/cibersortx/`).
 
