@@ -355,6 +355,73 @@ saveRDS(list(q2_14 = q2_14, e0 = e0, e1 = e1, s14 = s14, dev14 = dev14),
         file.path(out_dir, "11_Q2_GPL14550_only.rds"))
 ```
 
+```{r sensitivity-gpl6480}
+# Sensitivity analysis: variance decomposition and global deviation score in GPL6480 only (17 controls)
+m64  <- dc$platform == "GPL6480"
+dc64 <- dc[m64, ]
+Y64  <- Y[m64, ]
+cp64 <- dc64$disease == "COPD"
+table(dc64$disease)
+
+G0 <- model.matrix(~ disease + age + sex + smoke3, data = dc64)
+G1 <- cbind(G0, as.matrix(dc64[, clr_cols]))
+T0 <- qr.resid(qr(G0), Y64)
+T1 <- qr.resid(qr(G1), Y64)
+
+g0 <- bf_grp(T0, cp64); g1 <- bf_grp(T1, cp64)
+
+up64   <- g0$fdr < .05 & g0$log2VR > 0
+expl64 <- 1 - (2^g1$log2VR[up64] - 1) / (2^g0$log2VR[up64] - 1)
+share64 <- function(m) median(1 - apply(T1[m, ], 2, var) / apply(T0[m, ], 2, var))
+
+# Attenuation among genes with higher variance in COPD at nominal P < 0.05 (few genes reach FDR with 17 controls)
+upn64   <- g0$p < .05 & g0$log2VR > 0
+expln64 <- 1 - (2^g1$log2VR[upn64] - 1) / (2^g0$log2VR[upn64] - 1)
+
+q2_64 <- data.frame(
+  analysis    = "GPL6480 only",
+  n           = nrow(dc64),
+  DV_before   = sum(g0$fdr < .05),
+  up_before   = sum(up64),
+  DV_after    = sum(g1$fdr < .05),
+  persistent  = sum(g0$fdr < .05 & g1$fdr < .05),
+  expl_median = if (sum(up64) > 0) round(median(expl64), 2) else NA,
+  nominal_up  = sum(upn64),
+  expl_nominal_median = round(median(expln64), 2),
+  expl_nominal_IQR    = paste(round(quantile(expln64, c(.25, .75)), 2), collapse = "–"),
+  share_COPD  = round(share64(cp64), 3),
+  share_Ctrl  = round(share64(!cp64), 3))
+q2_64
+
+round(cor(dv0$log2VR, g0$log2VR), 3)    # gene-wise variance ratios vs pooled analysis
+
+# Global deviation score and clinical phenotypes (GPL6480 COPD with complete data)
+medg <- apply(T1[!cp64, ], 2, median)
+sdg  <- apply(T1[!cp64, ], 2, sd)
+s64  <- data.frame(gsm = dc64$gsm,
+                   s_glob = rowMeans(abs(sweep(sweep(T1, 2, medg), 2, sdg, "/"))))
+tapply(s64$s_glob, dc64$disease, median)
+
+dB64 <- merge(datB[datB$platform == "GPL6480", ], s64, by = "gsm")
+nrow(dB64)
+dB64$zs     <- as.numeric(scale(dB64$s_glob))
+dB64$z_emph <- as.numeric(scale(log(dB64$emph + 1)))
+dB64$z_dlco <- as.numeric(scale(dB64$dlco))
+dB64$z_fev1 <- as.numeric(scale(dB64$fev1_pre))
+
+dev64 <- do.call(rbind, lapply(c("z_emph", "z_dlco", "z_fev1"), function(ph) {
+  m  <- lm(as.formula(paste("zs ~", ph, "+ age + sex + smoke3")), data = dB64)
+  cf <- summary(m)$coefficients[ph, ]; ci <- confint(m)[ph, ]
+  data.frame(pheno = ph, beta = round(cf[1], 2), lo = round(ci[1], 2),
+             hi = round(ci[2], 2), p = signif(cf[4], 2))
+}))
+rownames(dev64) <- NULL
+dev64
+
+saveRDS(list(q2_64 = q2_64, g0 = g0, g1 = g1, s64 = s64, dev64 = dev64),
+        file.path(out_dir, "12_Q2_GPL6480_only.rds"))
+```
+
 ```{r q3_functions}
 read_hires <- function(dir, job, window) {
   f <- list.files(dir, pattern = paste0("^CIBERSORTxHiRes_", job, "_.*_", window, "\\.txt$"), full.names = TRUE)
@@ -534,6 +601,60 @@ save_as_docx(`Table 2` = ft2, `Table 3` = ft3, `Table S1a` = ftS1a, `Table S1b` 
              path = file.path(tab_dir, "Tables_2_3_S1_S2.docx"),
              pr_section = prop_section(page_size = page_size(orient = "landscape")))
 head(T2, 3); T3[1:3, ]
+```
+
+```{r table-s3}
+# Table S3: variance decomposition and global deviation score by platform
+fmt_iqr <- function(x) sprintf("%.2f (%.2f to %.2f)", median(x), quantile(x, .25), quantile(x, .75))
+dev_pool <- dev_a[dev_a$score == "s_glob", ]
+fmt_dev  <- function(d, ph) { r <- d[d$pheno == ph, ]; ci(r$beta, r$lo, r$hi) }
+med_pool <- tapply(sc$s_glob, dc$disease, median)
+med_14   <- tapply(s14$s_glob, dc14$disease, median)
+med_64   <- tapply(s64$s_glob, dc64$disease, median)
+
+S3 <- data.frame(
+  ` ` = c("Samples (controls / COPD)",
+          "DV genes before adjustment (higher in COPD)",
+          "DV genes after adjustment",
+          "Persistent DV genes",
+          "Attenuation, median (IQR), FDR < 0.05 genes",
+          "Attenuation, median (IQR), nominal P < 0.05 genes",
+          "Global deviation score, median (controls / COPD)",
+          "COPD with clinical data, n",
+          "Emphysema, β (95% CI)",
+          "DLCO, β (95% CI)",
+          "FEV1, β (95% CI)"),
+  Pooled = c(paste(sum(!copd), "/", sum(copd)),
+             paste0(sum(dv0$fdr < .05), " (", sum(up), ")"),
+             sum(dv1$fdr < .05),
+             sum(dv0$fdr < .05 & dv1$fdr < .05),
+             fmt_iqr(expl), "-",
+             sprintf("%.2f / %.2f", med_pool["Control"], med_pool["COPD"]),
+             nrow(datB2),
+             fmt_dev(dev_pool, "z_emph"), fmt_dev(dev_pool, "z_dlco"), fmt_dev(dev_pool, "z_fev1")),
+  GPL14550 = c(paste(sum(!cp14), "/", sum(cp14)),
+               paste0(sum(e0$fdr < .05), " (", sum(up14), ")"),
+               sum(e1$fdr < .05),
+               sum(e0$fdr < .05 & e1$fdr < .05),
+               fmt_iqr(expl14), "-",
+               sprintf("%.2f / %.2f", med_14["Control"], med_14["COPD"]),
+               nrow(dB14),
+               fmt_dev(dev14, "z_emph"), fmt_dev(dev14, "z_dlco"), fmt_dev(dev14, "z_fev1")),
+  GPL6480 = c(paste(sum(!cp64), "/", sum(cp64)),
+              paste0(sum(g0$fdr < .05), " (", sum(up64), ")"),
+              sum(g1$fdr < .05),
+              sum(g0$fdr < .05 & g1$fdr < .05),
+              fmt_iqr(expl64), fmt_iqr(expln64),
+              sprintf("%.2f / %.2f", med_64["Control"], med_64["COPD"]),
+              nrow(dB64),
+              fmt_dev(dev64, "z_emph"), fmt_dev(dev64, "z_dlco"), fmt_dev(dev64, "z_fev1")),
+  check.names = FALSE)
+
+ftS3 <- fmt_ft(S3, "Table S3. Variance decomposition and composition-adjusted global deviation score by platform",
+  "DV, differential variability (Brown–Forsythe-type test, Benjamini–Hochberg FDR < 0.05). Attenuation = 1 − (VR1 − 1)/(VR0 − 1) for genes with higher residual variance in COPD before adjustment for cell-type fractions. Platform-specific models omit the platform term. β: change in global deviation score (SD) per 1-SD higher phenotype in COPD, adjusted for age, sex, smoking status (and platform in the pooled analysis). Estimates in GPL6480 are imprecise because of the small control group (n = 17).")
+save_as_docx(`Table S3` = ftS3, path = file.path(tab_dir, "Table_S3.docx"),
+             pr_section = prop_section(page_size = page_size(orient = "landscape")))
+S3
 ```
 
 ```{r figures}
