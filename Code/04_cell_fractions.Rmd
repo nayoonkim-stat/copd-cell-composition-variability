@@ -10,9 +10,9 @@ knitr::opts_knit$set(root.dir = "..")
 ```{r packages, message=FALSE}
 library(dplyr); library(ggplot2); library(flextable); library(officer)
 
-data_dir <- "Input_data"
-cx_dir   <- file.path(data_dir, "cibersortx")
+data_dir <- "Input_data"   # relative to project root (root.dir = "..")
 out_dir  <- "derived"
+cx_dir   <- file.path(data_dir, "cibersortx")
 tab_dir  <- file.path(out_dir, "tables"); dir.create(tab_dir, recursive = TRUE, showWarnings = FALSE)
 
 prep      <- readRDS(file.path(out_dir, "01_prepared.rds"))
@@ -114,8 +114,14 @@ p2 <- ggplot(cmp, aes(before, after, colour = cls)) +
   geom_point(size = 0.6, alpha = 0.6) +
   geom_abline(linetype = 2) +
   geom_hline(yintercept = 0, colour = "grey60") + geom_vline(xintercept = 0, colour = "grey60") +
-  scale_colour_manual(values = c("Explained by composition" = "#E69F00", "Persistent" = "#D55E00",
-                                 "Emerged after adjustment" = "#0072B2", "Not significant" = "grey80")) +
+  scale_colour_manual(
+    values = c("Explained by composition" = "#E69F00", "Persistent" = "#D55E00",
+               "Emerged after adjustment" = "#0072B2", "Not significant" = "grey80"),
+    breaks = c("Persistent", "Explained by composition", "Emerged after adjustment", "Not significant"),
+    labels = c("Explained by composition" = "Significant only before adjustment",
+               "Persistent"               = "Persistent",
+               "Emerged after adjustment" = "Emerged after adjustment",
+               "Not significant"          = "Not significant")) +
   labs(x = "log2 variance ratio (COPD/Control), covariate-adjusted",
        y = "log2 variance ratio, + cell-fraction adjusted", colour = NULL) +
   theme_bw()
@@ -487,13 +493,13 @@ q3sum[order(-q3sum$genes), ]
 round(tapply(q3dv$fdr < .05, q3dv$cls, mean), 3)
 length(unique(q3dv$gene[q3dv$cls == "persistent" & q3dv$fdr < .05]))  
 
-S3 <- sapply(ct3, function(ct) cell_dev(Xc, clr14[, ct], t(hr_use[[ct]]), copd14)); rownames(S3) <- gs
+S3_hires <- sapply(ct3, function(ct) cell_dev(Xc, clr14[, ct], t(hr_use[[ct]]), copd14)); rownames(S3_hires) <- gs
 dB <- d14[d14$gsm %in% sampleB$gsm, ]; nrow(dB)            # 122
 dB$z_emph <- as.numeric(scale(log(dB$emph + 1)))
 dB$z_dlco <- as.numeric(scale(dB$dlco)); dB$z_fev1 <- as.numeric(scale(dB$fev1_pre))
 dB$zg     <- as.numeric(scale(sc$s_glob[match(dB$gsm, sc$gsm)]))
 q3s <- do.call(rbind, lapply(ct3, function(ct) {
-  dB$zs <- as.numeric(scale(S3[dB$gsm, ct]))
+  dB$zs <- as.numeric(scale(S3_hires[dB$gsm, ct]))
   do.call(rbind, lapply(phs, function(ph) {
     c1 <- summary(lm(as.formula(paste("zs ~", ph, "+ age + sex + smoke3")), data = dB))$coefficients[ph, ]
     c2 <- summary(lm(as.formula(paste("zs ~", ph, "+ zg + age + sex + smoke3")), data = dB))$coefficients[ph, ]
@@ -503,7 +509,7 @@ q3s <- do.call(rbind, lapply(ct3, function(ct) {
 q3s$fdr <- ave(q3s$p, q3s$pheno, FUN = function(p) p.adjust(p, "BH")); rownames(q3s) <- NULL
 q3s[q3s$fdr < 0.1, ]                                      
 
-saveRDS(list(hr_use = hr_use, diag = hr_diag, dv = q3dv, dv_sum = q3sum, scores = S3, assoc = q3s),
+saveRDS(list(hr_use = hr_use, diag = hr_diag, dv = q3dv, dv_sum = q3sum, scores = S3_hires, assoc = q3s),
         file.path(out_dir, "09_Q3_hires_GPL14550.rds"))
 ```
 
