@@ -1,0 +1,263 @@
+---
+title: "06. External validation in GSE57148 (cell fractions and variance decomposition) and Table S4"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = "..")
+```
+
+Replication criteria were fixed before the analysis.
+Run the chunks up to `mixture` first, then the CIBERSORTx web run (Job7), then the remaining chunks.
+The last chunk builds Table S4 from the results of `04`, `05` and this file.
+
+```{r packages, message=FALSE}
+library(flextable); library(officer)
+
+# Project root: the same paths work when knitting and when chunks are run one at a time from Code/
+root     <- if (basename(getwd()) == "Code") ".." else "."
+data_dir <- file.path(root, "Input_data")
+out_dir  <- file.path(root, "derived")
+cx_dir   <- file.path(data_dir, "cibersortx")
+tab_dir  <- file.path(out_dir, "tables"); dir.create(tab_dir, recursive = TRUE, showWarnings = FALSE)
+
+path_fpkm <- file.path(data_dir, "GSE57148_COPD_FPKM_Normalized.txt.gz")
+stopifnot(file.exists(path_fpkm), dir.exists(cx_dir))
+```
+
+```{r read}
+fpkm <- read.delim(gzfile(path_fpkm), check.names = FALSE, quote = "")
+dim(fpkm)
+anyDuplicated(fpkm[[1]])
+kor_fpkm <- as.matrix(fpkm[, -1]); rownames(kor_fpkm) <- fpkm[[1]]
+range(kor_fpkm); sum(is.na(kor_fpkm))
+
+stopifnot(all(grepl("-(NOR|COPD)$", colnames(kor_fpkm))))
+kor <- data.frame(sample = colnames(kor_fpkm),
+                  disease = factor(ifelse(grepl("COPD$", colnames(kor_fpkm)), "COPD", "Control"),
+                                   levels = c("Control", "COPD")),
+                  stringsAsFactors = FALSE)
+table(kor$disease)
+table(sub("^.*-", "", kor$sample))
+
+# Age and sex are not in the GEO record; RPS4Y1 (Y-linked) is expressed in all samples
+summary(kor_fpkm["RPS4Y1", ])
+"AGER" %in% rownames(kor_fpkm)
+```
+
+```{r mixture}
+sig <- read.delim(file.path(cx_dir, "signature_matrix_GSE136831_n100.txt"), check.names = FALSE)
+c(signature_genes = nrow(sig), in_GSE57148 = sum(sig[[1]] %in% rownames(kor_fpkm)))
+
+out <- data.frame(GeneSymbol = rownames(kor_fpkm), kor_fpkm, check.names = FALSE)
+write.table(out, file.path(cx_dir, "mixture_GSE57148.txt"), sep = "\t", quote = FALSE, row.names = FALSE)
+
+saveRDS(list(kor_fpkm = kor_fpkm, kor = kor), file.path(out_dir, "15_GSE57148_prepared.rds"))
+```
+
+```{r fractions}
+p15 <- readRDS(file.path(out_dir, "15_GSE57148_prepared.rds"))
+kor_fpkm <- p15$kor_fpkm; kor <- p15$kor
+
+fr <- read.csv(file.path(cx_dir, "fractions_GSE57148.csv"), check.names = FALSE); names(fr)[1] <- "sample"
+cell_types <- setdiff(names(fr), c("sample", "P-value", "Correlation", "RMSE"))
+length(cell_types)
+
+dk <- merge(kor, fr, by = "sample")
+dk <- dk[match(colnames(kor_fpkm), dk$sample), ]
+stopifnot(nrow(dk) == 189, all(dk$sample == colnames(kor_fpkm)))
+
+summary(dk$Correlation)
+sum(dk$`P-value` >= 0.05)
+
+lx  <- log(as.matrix(dk[, cell_types]) + 0.001)
+clr <- lx - rowMeans(lx); colnames(clr) <- paste0("clr_", cell_types)
+dk  <- cbind(dk, clr)
+copd <- dk$disease == "COPD"
+table(dk$disease)
+```
+
+```{r criterion2}
+# Criterion 2: AT1 and capillary endothelial fractions, COPD vs control
+# No covariates are available, so the model is CLR fraction ~ disease
+q1k <- do.call(rbind, lapply(cell_types, function(ct) {
+  m <- lm(as.formula(paste0("clr_", ct, " ~ disease")), data = dk)
+  k <- grep("^disease", names(coef(m)))
+  data.frame(cell = ct,
+             ctrl = 100 * mean(dk[[ct]][!copd]), copd = 100 * mean(dk[[ct]][copd]),
+             b = coef(m)[k], blo = confint(m)[k, 1], bhi = confint(m)[k, 2],
+             p = summary(m)$coefficients[k, 4])
+}))
+q1k$fdr <- p.adjust(q1k$p, "BH"); q1k <- q1k[order(q1k$p), ]; rownames(q1k) <- NULL
+q1k[, -1] <- round(q1k[, -1], 4); q1k
+```
+
+```{r criterion1}
+# Criterion 1: attenuation of excess variance after adjustment for cell-type fractions
+# Genes: those analyzed in GSE47460 that are present in GSE57148 with median FPKM >= 1
+disc_q2 <- readRDS(file.path(out_dir, "05_Q2_results.rds"))
+present <- intersect(disc_q2$dv0$gene, rownames(kor_fpkm))
+genes   <- present[apply(kor_fpkm[present, ], 1, median) >= 1]
+c(discovery_genes = nrow(disc_q2$dv0), present_here = length(present), analyzed_here = length(genes))
+
+Y  <- t(log2(kor_fpkm[genes, dk$sample] + 1))
+D0 <- model.matrix(~ disease, data = dk)
+clr_cols <- setdiff(paste0("clr_", cell_types), "clr_T")
+D1 <- cbind(D0, as.matrix(dk[, clr_cols]))
+R0 <- qr.resid(qr(D0), Y)
+R1 <- qr.resid(qr(D1), Y)
+
+bf_test <- function(R) {
+  dev <- function(M) abs(sweep(M, 2, apply(M, 2, median)))
+  a <- dev(R[copd, ]); b <- dev(R[!copd, ])
+  p <- sapply(seq_len(ncol(R)), function(j) t.test(a[, j], b[, j])$p.value)
+  data.frame(gene = colnames(R), log2VR = log2(apply(R[copd, ], 2, var) / apply(R[!copd, ], 2, var)),
+             p = p, fdr = p.adjust(p, "BH"))
+}
+k0 <- bf_test(R0); k1 <- bf_test(R1)
+
+atten   <- function(sel) 1 - (2^k1$log2VR[sel] - 1) / (2^k0$log2VR[sel] - 1)
+up_fdr  <- k0$fdr < .05 & k0$log2VR > 0
+up_nom  <- k0$p   < .05 & k0$log2VR > 0
+a_fdr   <- atten(up_fdr); a_nom <- atten(up_nom)
+
+c(DV_before = sum(k0$fdr < .05), up_before = sum(up_fdr), DV_after = sum(k1$fdr < .05),
+  persistent = sum(k0$fdr < .05 & k1$fdr < .05), nominal_up_before = sum(up_nom))
+if (sum(up_fdr) > 0) summary(a_fdr)
+summary(a_nom)
+
+share <- function(m) median(1 - apply(R1[m, ], 2, var) / apply(R0[m, ], 2, var))
+c(COPD = share(copd), Control = share(!copd))
+
+# Comparison with GSE47460 (descriptive)
+i  <- match(genes, disc_q2$dv0$gene)
+d0 <- disc_q2$dv0[i, ]
+disc_up <- d0$fdr < .05 & d0$log2VR > 0
+c(discovery_up_genes_present = sum(disc_up),
+  higher_variance_in_COPD_here = sum(k0$log2VR[disc_up] > 0),
+  cor_log2VR_all_genes = round(cor(k0$log2VR, d0$log2VR), 3))
+```
+
+```{r summary}
+# Pre-specified replication criteria
+main_iqr  <- c(0.18, 0.60)                   # IQR of attenuation in GSE47460
+a_primary <- if (sum(up_fdr) >= 20) a_fdr else a_nom
+gb <- function(ct) q1k$b[q1k$cell == ct]
+crit <- data.frame(
+  criterion = c("1 attenuation: median > 0", "1 attenuation: median within main IQR (0.18 to 0.60)",
+                "2 AT1 lower in COPD", "2 capillary endothelial lower in COPD"),
+  estimate  = round(c(median(a_primary), median(a_primary), gb("AT1"), gb("Capillary_EC")), 2),
+  met       = c(median(a_primary) > 0, median(a_primary) >= main_iqr[1] & median(a_primary) <= main_iqr[2],
+                gb("AT1") < 0, gb("Capillary_EC") < 0))
+crit
+
+saveRDS(list(dk = dk, q1 = q1k, dv0 = k0, dv1 = k1, atten_fdr = a_fdr, atten_nominal = a_nom, criteria = crit),
+        file.path(out_dir, "16_GSE57148_results.rds"))
+```
+
+```{r table-s4}
+# Table S4: GSE47460, GSE76925 and GSE57148 side by side
+ci <- function(x, lo, hi, d = 2) sprintf(paste0("%.", d, "f (%.", d, "f, %.", d, "f)"),
+                                        round(x, d) + 0, round(lo, d) + 0, round(hi, d) + 0)
+fmt_iqr <- function(x) if (length(x) == 0) "-" else
+  sprintf("%.2f (%.2f to %.2f)", median(x), quantile(x, .25), quantile(x, .75))
+fmt_fit <- function(x) sprintf("%.3f (%.3f to %.3f)", median(x), min(x), max(x))
+minus   <- function(x) gsub("(^|[ (])-(?=[0-9])", paste0("\\1", intToUtf8(8722)), x, perl = TRUE)
+ct_ci   <- function(q, ct) { r <- q[q$cell == ct, ]; ci(r$b, r$blo, r$bhi) }
+dv_rows <- function(v0, v1, a_f, a_n) c(
+  nrow(v0),
+  paste0(sum(v0$fdr < .05), " (", sum(v0$fdr < .05 & v0$log2VR > 0), ")"),
+  sum(v1$fdr < .05),
+  sum(v0$fdr < .05 & v1$fdr < .05),
+  fmt_iqr(a_f), if (is.null(a_n)) "-" else fmt_iqr(a_n))
+
+# Main-analysis values from the stored results of 04_cell_fractions.Rmd
+m_fr  <- readRDS(file.path(out_dir, "04_fractions.rds"))$dat
+m_fr  <- m_fr[complete.cases(m_fr[, c("age", "sex", "smoke3", "platform")]), ]
+m_q1  <- readRDS(file.path(out_dir, "04_Q1_results.rds"))
+m_dev <- readRDS(file.path(out_dir, "07_Q4_deviation_results.rds"))
+m_d0  <- disc_q2$dv0; m_d1 <- disc_q2$dv1
+m_up  <- m_d0$fdr < .05 & m_d0$log2VR > 0
+m_att <- 1 - (2^m_d1$log2VR[m_up] - 1) / (2^m_d0$log2VR[m_up] - 1)
+m_sc  <- merge(m_dev$scores, m_fr[, c("gsm", "disease")], by = "gsm")
+m_med <- tapply(m_sc$s_glob, m_sc$disease, median)
+m_as  <- m_dev$assoc[m_dev$assoc$score == "s_glob", ]
+m_b   <- function(ph) { r <- m_as[m_as$pheno == ph, ]; ci(r$beta, r$lo, r$hi) }
+m_nB  <- nrow(merge(readRDS(file.path(out_dir, "06_Q4_fraction_results.rds"))$datB, m_dev$scores, by = "gsm"))
+
+# GSE76925 values from 05_external_validation_GSE76925.Rmd
+x     <- readRDS(file.path(out_dir, "14_GSE76925_results.rds"))
+x_cp  <- x$dx$disease == "COPD"
+x_med <- tapply(x$dx$s_glob, x$dx$disease, median)
+x_b   <- function(ph) { r <- x$dev[x$dev$pheno == ph, ]; ci(r$beta, r$lo, r$hi) }
+x_f   <- x$dev_sens[x$dev_sens$pheno == "z_fev1" & x$dev_sens$adj == "age+sex", ]   # FEV1 in all COPD
+x_all <- sprintf("In all %d patients with COPD in GSE76925, β for FEV1 was %.2f (95%% CI: %.2f to %.2f).",
+                 x_f$n, x_f$beta, x_f$lo, x_f$hi)
+
+S4 <- data.frame(
+  ` ` = c("Platform",
+          "Samples (controls / COPD)",
+          "Covariates",
+          "Deconvolution fit, median correlation (range)",
+          "AT1, CLR β (95% CI), COPD vs control",
+          "Capillary endothelial, CLR β (95% CI), COPD vs control",
+          "Genes analyzed",
+          "DV genes before adjustment (higher in COPD)",
+          "DV genes after adjustment",
+          "Persistent DV genes",
+          "Attenuation, median (IQR), FDR < 0.05 genes",
+          "Attenuation, median (IQR), nominal P < 0.05 genes",
+          "Global deviation score, median (controls / COPD)",
+          "COPD with clinical data, n",
+          "Emphysema, β (95% CI)",
+          "DLCO, β (95% CI)",
+          "FEV1, β (95% CI)"),
+  `GSE47460 (main analysis)` = c(
+    "Agilent microarray (GPL14550, GPL6480)",
+    paste(sum(m_fr$disease == "Control"), "/", sum(m_fr$disease == "COPD")),
+    "Age, sex, smoking status, platform",
+    fmt_fit(m_fr$Correlation),
+    ct_ci(m_q1, "AT1"), ct_ci(m_q1, "Capillary_EC"),
+    dv_rows(m_d0, m_d1, m_att, NULL),
+    sprintf("%.2f / %.2f", m_med["Control"], m_med["COPD"]),
+    m_nB, m_b("z_emph"), m_b("z_dlco"), m_b("z_fev1")),
+  `GSE76925 (external validation)` = c(
+    "Illumina HumanHT-12 V4 microarray (GPL10558)",
+    paste(sum(!x_cp), "/", sum(x_cp)),
+    "Age, sex",
+    fmt_fit(x$dx$Correlation),
+    ct_ci(x$q1, "AT1"), ct_ci(x$q1, "Capillary_EC"),
+    dv_rows(x$dv0, x$dv1, x$atten_fdr, x$atten_nominal),
+    sprintf("%.2f / %.2f", x_med["Control"], x_med["COPD"]),
+    x$dev$n[1], x_b("z_emph"), "Not available", x_b("z_fev1")),
+  `GSE57148 (external validation)` = c(
+    "RNA-seq, Illumina HiSeq 2000 (GPL11154)",
+    paste(sum(!copd), "/", sum(copd)),
+    "None",
+    fmt_fit(dk$Correlation),
+    ct_ci(q1k, "AT1"), ct_ci(q1k, "Capillary_EC"),
+    dv_rows(k0, k1, a_fdr, a_nom),
+    "Not assessed", "Not available", "Not available", "Not available", "Not available"),
+  check.names = FALSE, stringsAsFactors = FALSE)
+for (j in 2:4) S4[, j] <- minus(S4[, j])
+
+ftS4 <- flextable(S4) |>
+  set_caption("Table S4. External validation in GSE76925 and GSE57148") |>
+  add_footer_lines(paste0(
+    "Replication criteria were fixed before the analyses. Cell-type fractions in the external cohorts were estimated with the ",
+    "signature matrix and CIBERSORTx settings of the main analysis; quantile normalization was disabled for the RNA-seq data of GSE57148. ",
+    "CLR, centered log-ratio; DV, differential variability (Brown–Forsythe-type test, Benjamini–Hochberg FDR < 0.05). ",
+    "Attenuation = 1 − (VR1 − 1)/(VR0 − 1) for genes with higher residual variance in COPD before adjustment for cell-type fractions. ",
+    "β for emphysema, FEV1 and DLCO: change in global deviation score (SD) per 1-SD higher phenotype in COPD. ",
+    "In GSE76925 all subjects were former smokers. In GSE57148 age, sex and clinical phenotypes are not available in the GEO record; ",
+    "all samples expressed the Y-linked gene RPS4Y1. Emphysema, log(%LAA-950 + 1). '-', not estimated. ",
+    minus(x_all))) |>
+  fontsize(size = 9, part = "all") |> font(fontname = "Arial", part = "all") |> autofit() |> fit_to_width(max_width = 9.5)
+save_as_docx(`Table S4` = ftS4, path = file.path(tab_dir, "Table_S4.docx"),
+             pr_section = prop_section(page_size = page_size(orient = "landscape")))
+S4
+```
+
+```{r session-info}
+sessionInfo()
+```

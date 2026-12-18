@@ -1,0 +1,256 @@
+---
+title: "05. External validation in GSE76925"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = "..")
+```
+
+Replication criteria were fixed before the analysis.
+Run the chunks up to `mixture` first, then the CIBERSORTx web run (Job6), then the remaining chunks.
+
+```{r packages}
+# Project root: the same paths work when knitting and when chunks are run one at a time from Code/
+root     <- if (basename(getwd()) == "Code") ".." else "."
+data_dir <- file.path(root, "Input_data")
+out_dir  <- file.path(root, "derived")
+cx_dir   <- file.path(data_dir, "cibersortx")
+
+path_matrix <- file.path(data_dir, "GSE76925_series_matrix.txt.gz")
+path_soft   <- file.path(data_dir, "GSE76925_family.soft.gz")
+stopifnot(file.exists(path_matrix), file.exists(path_soft))
+```
+
+```{r read}
+lines <- readLines(gzfile(path_matrix), warn = FALSE)
+start <- which(lines == "!series_matrix_table_begin")
+end   <- which(lines == "!series_matrix_table_end")
+expr  <- as.matrix(read.delim(text = lines[(start + 1):(end - 1)], row.names = 1, check.names = FALSE))
+dim(expr)
+range(expr, na.rm = TRUE); sum(is.na(expr))
+
+hdr <- lines[1:(start - 1)]
+get_rows <- function(prefix) {
+  l <- hdr[startsWith(hdr, paste0(prefix, "\t"))]
+  lapply(l, function(x) gsub('^"|"$', "", strsplit(x, "\t")[[1]][-1]))
+}
+clin <- data.frame(gsm = get_rows("!Sample_geo_accession")[[1]],
+                   title = get_rows("!Sample_title")[[1]], stringsAsFactors = FALSE)
+for (vals in get_rows("!Sample_characteristics_ch1")) {
+  has <- grepl(": ", vals, fixed = TRUE)
+  key <- sub(": .*$", "", vals[has]); val <- sub("^[^:]*: ", "", vals[has])
+  for (k in unique(key)) {
+    if (!k %in% names(clin)) clin[[k]] <- NA_character_
+    clin[[k]][which(has)[key == k]] <- val[key == k]
+  }
+}
+rm(lines)
+all(clin$gsm == colnames(expr))
+names(clin)
+```
+
+```{r clinical}
+to_num <- function(x) suppressWarnings(as.numeric(x))
+
+ext <- data.frame(
+  gsm       = clin$gsm,
+  subject   = clin$ID,
+  disease   = factor(clin$copd, levels = c("cont", "case"), labels = c("Control", "COPD")),
+  sex       = factor(clin$Sex, levels = c("M", "F"), labels = c("Male", "Female")),
+  age       = to_num(clin$age),
+  race      = factor(clin$race),
+  bmi       = to_num(clin$bmi),
+  packyears = to_num(clin$packyears),
+  fev1      = to_num(clin$`fev1.pp`),
+  fev1fvc   = to_num(clin$fev1fvc),
+  laa950    = to_num(clin$laa950),          # recorded as a proportion (0 to 1)
+  stringsAsFactors = FALSE)
+ext$emph <- 100 * ext$laa950                # % LAA < -950 HU, same unit as GSE47460
+
+table(ext$disease)
+anyDuplicated(ext$subject)
+colSums(is.na(ext[, c("age", "sex", "fev1", "emph", "packyears")]))
+table(ext$disease, emph_available = !is.na(ext$emph))
+```
+
+```{r annotation}
+# GPL10558 platform table from the family SOFT file
+read_platform_table <- function(path) {
+  con <- gzfile(path, "r"); on.exit(close(con))
+  buf <- character(0); inside <- FALSE
+  repeat {
+    x <- readLines(con, n = 50000, warn = FALSE)
+    if (!length(x)) break
+    if (!inside) {
+      b <- match("!platform_table_begin", x)
+      if (is.na(b)) next
+      inside <- TRUE; x <- x[-seq_len(b)]
+    }
+    e <- match("!platform_table_end", x)
+    if (!is.na(e)) { buf <- c(buf, x[seq_len(e - 1)]); break }
+    buf <- c(buf, x)
+  }
+  read.delim(text = buf, quote = "", colClasses = "character")
+}
+ann <- read_platform_table(path_soft)
+dim(ann)
+
+m   <- match(rownames(expr), ann$ID)
+sum(is.na(m))
+sym <- ann$Symbol[m]; sym[sym == ""] <- NA
+sum(!is.na(sym)); length(unique(na.omit(sym)))
+
+# One probe per gene: the probe with the highest mean expression (as in 02_gene_annotation.Rmd)
+keep_p <- !is.na(sym) & rowSums(is.na(expr)) == 0
+e2  <- expr[keep_p, ]; s2 <- sym[keep_p]
+ord  <- order(rowMeans(e2), decreasing = TRUE)
+pick <- sort(ord[!duplicated(s2[ord])])
+expr_gene_ext <- e2[pick, ]; rownames(expr_gene_ext) <- s2[pick]
+dim(expr_gene_ext)
+anyDuplicated(rownames(expr_gene_ext))
+```
+
+```{r mixture}
+sig <- read.delim(file.path(cx_dir, "signature_matrix_GSE136831_n100.txt"), check.names = FALSE)
+c(signature_genes = nrow(sig), in_GSE76925 = sum(sig[[1]] %in% rownames(expr_gene_ext)))
+
+out <- data.frame(GeneSymbol = rownames(expr_gene_ext), 2^expr_gene_ext, check.names = FALSE)
+write.table(out, file.path(cx_dir, "mixture_GSE76925.txt"), sep = "\t", quote = FALSE, row.names = FALSE)
+
+saveRDS(list(expr_gene_ext = expr_gene_ext, ext = ext), file.path(out_dir, "13_GSE76925_prepared.rds"))
+```
+
+```{r fractions}
+p13 <- readRDS(file.path(out_dir, "13_GSE76925_prepared.rds"))
+expr_gene_ext <- p13$expr_gene_ext; ext <- p13$ext
+
+fr <- read.csv(file.path(cx_dir, "fractions_GSE76925.csv"), check.names = FALSE); names(fr)[1] <- "gsm"
+cell_types <- setdiff(names(fr), c("gsm", "P-value", "Correlation", "RMSE"))
+
+dx <- merge(ext, fr, by = "gsm")
+dx <- dx[match(colnames(expr_gene_ext), dx$gsm), ]
+stopifnot(nrow(dx) == 151, all(dx$gsm == colnames(expr_gene_ext)),
+          complete.cases(dx[, c("age", "sex", "disease")]))
+
+summary(dx$Correlation)
+sum(dx$`P-value` >= 0.05)
+
+lx  <- log(as.matrix(dx[, cell_types]) + 0.001)
+clr <- lx - rowMeans(lx); colnames(clr) <- paste0("clr_", cell_types)
+dx  <- cbind(dx, clr)
+copd <- dx$disease == "COPD"
+table(dx$disease)
+```
+
+```{r criterion2}
+# Criterion 2: AT1 and capillary endothelial fractions, COPD vs control
+# All subjects are former smokers and there is one platform, so the model is CLR fraction ~ disease + age + sex
+q1x <- do.call(rbind, lapply(cell_types, function(ct) {
+  m <- lm(as.formula(paste0("clr_", ct, " ~ disease + age + sex")), data = dx)
+  k <- grep("^disease", names(coef(m)))
+  data.frame(cell = ct,
+             ctrl = 100 * mean(dx[[ct]][!copd]), copd = 100 * mean(dx[[ct]][copd]),
+             b = coef(m)[k], blo = confint(m)[k, 1], bhi = confint(m)[k, 2],
+             p = summary(m)$coefficients[k, 4])
+}))
+q1x$fdr <- p.adjust(q1x$p, "BH"); q1x <- q1x[order(q1x$p), ]; rownames(q1x) <- NULL
+q1x[, -1] <- round(q1x[, -1], 4); q1x
+```
+
+```{r criterion1}
+# Criterion 1: attenuation of excess variance after adjustment for cell-type fractions
+# Genes: those analyzed in GSE47460 that are present in GSE76925
+disc_q2 <- readRDS(file.path(out_dir, "05_Q2_results.rds"))
+genes   <- intersect(disc_q2$dv0$gene, rownames(expr_gene_ext))
+c(discovery_genes = nrow(disc_q2$dv0), analyzed_here = length(genes))
+
+Y  <- t(expr_gene_ext[genes, dx$gsm])
+D0 <- model.matrix(~ disease + age + sex, data = dx)
+clr_cols <- setdiff(paste0("clr_", cell_types), "clr_T")
+D1 <- cbind(D0, as.matrix(dx[, clr_cols]))
+R0 <- qr.resid(qr(D0), Y)
+R1 <- qr.resid(qr(D1), Y)
+
+bf_test <- function(R) {
+  dev <- function(M) abs(sweep(M, 2, apply(M, 2, median)))
+  a <- dev(R[copd, ]); b <- dev(R[!copd, ])
+  p <- sapply(seq_len(ncol(R)), function(j) t.test(a[, j], b[, j])$p.value)
+  data.frame(gene = colnames(R), log2VR = log2(apply(R[copd, ], 2, var) / apply(R[!copd, ], 2, var)),
+             p = p, fdr = p.adjust(p, "BH"))
+}
+x0 <- bf_test(R0); x1 <- bf_test(R1)
+
+atten   <- function(sel) 1 - (2^x1$log2VR[sel] - 1) / (2^x0$log2VR[sel] - 1)
+up_fdr  <- x0$fdr < .05 & x0$log2VR > 0
+up_nom  <- x0$p   < .05 & x0$log2VR > 0
+a_fdr   <- atten(up_fdr); a_nom <- atten(up_nom)
+
+c(DV_before = sum(x0$fdr < .05), up_before = sum(up_fdr), DV_after = sum(x1$fdr < .05),
+  persistent = sum(x0$fdr < .05 & x1$fdr < .05), nominal_up_before = sum(up_nom))
+if (sum(up_fdr) > 0) summary(a_fdr)
+summary(a_nom)
+
+share <- function(m) median(1 - apply(R1[m, ], 2, var) / apply(R0[m, ], 2, var))
+c(COPD = share(copd), Control = share(!copd))
+
+# Comparison with GSE47460 (descriptive)
+d0 <- disc_q2$dv0[match(genes, disc_q2$dv0$gene), ]
+disc_up <- d0$fdr < .05 & d0$log2VR > 0
+c(discovery_up_genes_present = sum(disc_up),
+  higher_variance_in_COPD_here = sum(x0$log2VR[disc_up] > 0),
+  cor_log2VR_all_genes = round(cor(x0$log2VR, d0$log2VR), 3))
+```
+
+```{r criterion3}
+# Criterion 3: global deviation score vs emphysema and FEV1 in COPD
+med_c <- apply(R1[!copd, ], 2, median); sd_c <- apply(R1[!copd, ], 2, sd)
+dx$s_glob <- rowMeans(abs(sweep(sweep(R1, 2, med_c), 2, sd_c, "/")))
+tapply(dx$s_glob, dx$disease, median)
+cor(dx$s_glob, dx$Correlation)
+
+fit_dev <- function(d, ph, extra = NULL) {
+  d$zs <- as.numeric(scale(d$s_glob))
+  d$z_emph <- as.numeric(scale(log(d$emph + 1))); d$z_fev1 <- as.numeric(scale(d$fev1))
+  d$z_fit  <- as.numeric(scale(d$Correlation))
+  m  <- lm(as.formula(paste("zs ~", paste(c(ph, extra, "age", "sex"), collapse = " + "))), data = d)
+  cf <- summary(m)$coefficients[ph, ]; ci <- confint(m)[ph, ]
+  data.frame(pheno = ph, adj = paste(c("age", "sex", extra), collapse = "+"), n = nrow(d),
+             beta = round(cf[1], 2), lo = round(ci[1], 2), hi = round(ci[2], 2), p = signif(cf[4], 2))
+}
+dB <- dx[copd & !is.na(dx$emph) & !is.na(dx$fev1), ]
+nrow(dB)
+
+dev_x <- rbind(fit_dev(dB, "z_emph"), fit_dev(dB, "z_fev1"))
+dev_sens <- rbind(
+  fit_dev(dx[copd, ], "z_fev1"),                                   # FEV1 in all COPD
+  fit_dev(dB, "z_emph", "packyears"), fit_dev(dB, "z_fev1", "packyears"),
+  fit_dev(dB, "z_emph", "z_fit"),     fit_dev(dB, "z_fev1", "z_fit"))
+rownames(dev_x) <- rownames(dev_sens) <- NULL
+dev_x; dev_sens
+```
+
+```{r summary}
+# Pre-specified replication criteria
+main_iqr  <- c(0.18, 0.60)                   # IQR of attenuation in GSE47460
+a_primary <- if (sum(up_fdr) >= 20) a_fdr else a_nom
+gb <- function(ct) q1x$b[q1x$cell == ct]
+crit <- data.frame(
+  criterion = c("1 attenuation: median > 0", "1 attenuation: median within main IQR (0.18 to 0.60)",
+                "2 AT1 lower in COPD", "2 capillary endothelial lower in COPD",
+                "3 emphysema: beta > 0", "3 FEV1: beta < 0"),
+  estimate  = round(c(median(a_primary), median(a_primary), gb("AT1"), gb("Capillary_EC"),
+                      dev_x$beta[dev_x$pheno == "z_emph"], dev_x$beta[dev_x$pheno == "z_fev1"]), 2),
+  met       = c(median(a_primary) > 0, median(a_primary) >= main_iqr[1] & median(a_primary) <= main_iqr[2],
+                gb("AT1") < 0, gb("Capillary_EC") < 0,
+                dev_x$beta[dev_x$pheno == "z_emph"] > 0, dev_x$beta[dev_x$pheno == "z_fev1"] < 0))
+crit
+
+saveRDS(list(dx = dx, q1 = q1x, dv0 = x0, dv1 = x1, atten_fdr = a_fdr, atten_nominal = a_nom,
+             dev = dev_x, dev_sens = dev_sens, criteria = crit),
+        file.path(out_dir, "14_GSE76925_results.rds"))
+```
+
+```{r session-info}
+sessionInfo()
+```
