@@ -33,3 +33,9 @@ s_glob,derived,"Global deviation score: mean over 12,650 genes of |R1 - control 
 zs / z_s_*,derived,z-score of a deviation score within the analysis subset,numeric,SD units
 HiRes expression,derived,"CIBERSORTx High-Resolution cell-type-specific expression (Jobs 4-5), log2-transformed; values 1 or NA treated as missing",matrix,log2 scale
 cell-type deviation score,derived,"Deviation score computed from HiRes expression residuals adjusted for age, sex, smoke3 and that cell type's clr fraction",numeric,per sample
+ext (GSE76925),external,"Clinical data of GSE76925 from GEO: disease (GEO 'copd': cont / case), sex, age, race, bmi, packyears, fev1 (GEO 'fev1.pp'), fev1fvc, laa950",data frame,"n = 151 (40 controls, 111 COPD)"
+emph (GSE76925),external,GEO 'laa950' (proportion) multiplied by 100,numeric,% LAA < -950 HU
+dB (GSE76925),external,COPD in GSE76925 with emph and fev1,subset,n = 85
+kor (GSE57148),external,Sample name and disease status of GSE57148 taken from the column names of the FPKM file (-NOR / -COPD); no other variables in GEO,data frame,"n = 189 (91 controls, 98 COPD)"
+"R0, R1 (external)",external,"Residuals as in the main analysis: GSE76925, expression ~ disease + age + sex (R0) plus clr fractions of 17 cell types (R1); GSE57148, log2(FPKM + 1) ~ disease (R0) plus clr fractions (R1)",matrix,log2 scale
+genes (external),external,"Genes analyzed in GSE47460 present in the external dataset (GSE57148: also median FPKM >= 1)",gene set,"11,467 (GSE76925); 10,547 (GSE57148)"
