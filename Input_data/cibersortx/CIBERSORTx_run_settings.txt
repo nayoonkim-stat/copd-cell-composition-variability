@@ -2,6 +2,7 @@ CIBERSORTx web runs (https://cibersortx.stanford.edu)
 Run dates (as shown in the CIBERSORTx Job list):
   Job1 2026-11-10 08:36  Job2 2026-11-10 21:59  Job3 2026-11-10 22:57
   Job4 2026-11-11 00:14  Job5 2026-11-11 01:08
+  Job6 2026-12-15 05:47  Job7 2026-12-15 06:53
 Names on the portal: reference = scRef_GSE136831_n100, signature matrix = sig_GSE136831_n100
 
 Job1  Create Signature Matrix (scRNA-seq)  [run 2026-11-10 08:36]
@@ -37,3 +38,21 @@ Job5  Impute Cell Expression, High-Resolution - GPL6480  [run 2026-11-11 01:08]
   Mixture         : mixture_GPL6480.txt
   Options         : same as Job4, window size 42
   Output          : CIBERSORTx_Job5_output.zip (unzipped to hires_GPL6480/)
+
+External validation (run settings of Jobs 2-3 unless stated)
+
+Job6  Impute Cell Fractions - GSE76925  [run 2026-12-15 05:47]
+  Mixture         : mixture_GSE76925.txt (151 samples x 22,631 genes; linear scale, 2^log2 value;
+                    written by 05_external_validation_GSE76925.Rmd)
+  Signature       : Job1 signature matrix
+  Options         : S-mode batch correction (refsample = reference_GSE136831_n100.txt), QN TRUE,
+                    relative mode, permutations 100
+  Output          : CIBERSORTx_Job6_Results.csv  (= fractions_GSE76925.csv)
+
+Job7  Impute Cell Fractions - GSE57148  [run 2026-12-15 06:53]
+  Mixture         : mixture_GSE57148.txt (189 samples x 16,739 genes; FPKM, linear scale;
+                    written by 06_external_validation_GSE57148.Rmd)
+  Signature       : Job1 signature matrix
+  Options         : S-mode batch correction (refsample = reference_GSE136831_n100.txt), QN FALSE
+                    (quantile normalization disabled for RNA-seq), relative mode, permutations 100
+  Output          : CIBERSORTx_Job7_Results.csv  (= fractions_GSE57148.csv)
